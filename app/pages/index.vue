@@ -1,857 +1,1226 @@
 <script setup lang="ts">
-import { toast } from 'vue-sonner'
-
 definePageMeta({
   layout: false,
 })
 
 useSeoMeta({
   title: '10k.ren — Tenth0usand',
-  description: '10k.ren · Tenth0usand 的个人主页与数字空间入口（Blog / Steam / Mail）',
+  description: '10k.ren · Tenth0usand 的个人数字入口与配线面板（Blog / Steam / Mail）',
   ogTitle: '10k.ren — Tenth0usand',
-  ogDescription: '10k.ren · Tenth0usand 的个人主页与数字空间入口',
+  ogDescription: '10k.ren · Tenth0usand 的个人数字入口与配线面板',
   ogType: 'website',
 })
 
 useHead({
+  meta: [
+    { name: 'theme-color', content: '#EAE6DF' },
+  ],
   link: [
     { rel: 'canonical', href: 'https://10k.ren/' },
   ],
 })
 
-const tiltStyle = ref<Record<string, string>>({})
-const navWobble = ref(false)
-const emailCopied = ref(false)
+interface FlapSlot {
+  char: string
+  flipKey: number
+  isSeparator?: boolean
+}
+
+const SEQUENCE_FRAMES: string[][] = [
+  [' ', '0', '9', ',', '9', '9', '8'],
+  [' ', '0', '9', ',', '9', '9', '9'],
+  [' ', '1', '0', ',', '0', '0', '0'],
+  ['1', '0', 'k', '.', 'r', 'e', 'n'],
+]
+
+const DOMAIN_CHARS = ['1', '0', 'k', '.', 'r', 'e', 'n']
+const TEN_THOUSAND_CHARS = [' ', '1', '0', ',', '0', '0', '0']
+
+const slots = ref<FlapSlot[]>(
+  DOMAIN_CHARS.map((char, idx) => ({
+    char,
+    flipKey: 0,
+    isSeparator: idx === 3,
+  })),
+)
+
+const displayMode = ref<'domain' | 'count'>('domain')
+const isSettled = ref(true)
 const domainCopied = ref(false)
-const cardSpotlights = ref<Record<string, { x: string, y: string, active: boolean }>>({})
+const emailCopied = ref(false)
+const guardActive = ref(false)
+const guardMessage = ref('PREP · 施工中')
+const liveAnnouncement = ref('')
 
-function handleHeroPointerMove(e: MouseEvent) {
-  const el = e.currentTarget as HTMLElement | null
-  if (!el)
+const timers: number[] = []
+let autoRevertTimer: number | null = null
+
+function scheduleTimer(fn: () => void, ms: number) {
+  const id = window.setTimeout(fn, ms)
+  timers.push(id)
+  return id
+}
+
+function clearAllTimers() {
+  for (const id of timers)
+    window.clearTimeout(id)
+  timers.length = 0
+  if (autoRevertTimer !== null) {
+    window.clearTimeout(autoRevertTimer)
+    autoRevertTimer = null
+  }
+}
+
+function applyChars(nextChars: string[]) {
+  slots.value.forEach((slot, idx) => {
+    const next = nextChars[idx] ?? ' '
+    if (slot.char !== next) {
+      slot.char = next
+      slot.flipKey += 1
+    }
+  })
+}
+
+function triggerDisplayToggle() {
+  if (!isSettled.value)
     return
-  const rect = el.getBoundingClientRect()
-  const px = (e.clientX - rect.left) / rect.width - 0.5
-  const py = (e.clientY - rect.top) / rect.height - 0.5
-  tiltStyle.value = {
-    transform: `perspective(900px) rotateX(${(-py * 12).toFixed(2)}deg) rotateY(${(px * 14).toFixed(2)}deg) translateZ(6px)`,
+
+  if (autoRevertTimer !== null) {
+    window.clearTimeout(autoRevertTimer)
+    autoRevertTimer = null
+  }
+
+  if (displayMode.value === 'domain') {
+    displayMode.value = 'count'
+    applyChars(TEN_THOUSAND_CHARS)
+    liveAnnouncement.value = '已临时拨回 10,000，3 秒后自动复位为 10k.ren'
+    autoRevertTimer = window.setTimeout(() => {
+      displayMode.value = 'domain'
+      applyChars(DOMAIN_CHARS)
+      autoRevertTimer = null
+    }, 3000)
+  }
+  else {
+    displayMode.value = 'domain'
+    applyChars(DOMAIN_CHARS)
+    liveAnnouncement.value = '已恢复显示 10k.ren'
   }
 }
 
-function resetHeroTilt() {
-  tiltStyle.value = {
-    transform: 'perspective(900px) rotateX(0deg) rotateY(0deg) translateZ(0px)',
-  }
+function handleNavGuardClick() {
+  guardActive.value = true
+  guardMessage.value = '导航页施工中 · 尚未接通路由'
+  liveAnnouncement.value = '10k 导航页正在施工中，尚未接通路由'
+  scheduleTimer(() => {
+    guardActive.value = false
+  }, 420)
 }
 
-function handleCardPointerMove(key: string, e: MouseEvent) {
-  const el = e.currentTarget as HTMLElement | null
-  if (!el)
-    return
-  const rect = el.getBoundingClientRect()
-  cardSpotlights.value[key] = {
-    x: `${e.clientX - rect.left}px`,
-    y: `${e.clientY - rect.top}px`,
-    active: true,
-  }
-}
-
-function handleCardPointerLeave(key: string) {
-  if (cardSpotlights.value[key])
-    cardSpotlights.value[key].active = false
-}
-
-function spotlightStyle(key: string) {
-  const spot = cardSpotlights.value[key]
-  if (!spot || !spot.active)
-    return { opacity: '0' }
-  return {
-    opacity: '1',
-    background: `radial-gradient(280px circle at ${spot.x} ${spot.y}, rgba(56, 189, 248, 0.14), rgba(167, 139, 250, 0.06) 45%, transparent 75%)`,
-  }
-}
-
-function handleNavSoonClick() {
-  navWobble.value = true
-  setTimeout(() => {
-    navWobble.value = false
-  }, 460)
-  toast.info('10k 导航页正在施工中，敬请期待')
-}
-
-async function copyText(text: string, kind: 'email' | 'domain') {
+async function copyDomain() {
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard)
-      await navigator.clipboard.writeText(text)
-    if (kind === 'email') {
-      emailCopied.value = true
-      toast.success(`已复制邮箱 ${text}`)
-      setTimeout(() => {
-        emailCopied.value = false
-      }, 2200)
-    }
-    else {
-      domainCopied.value = true
-      toast.success(`已复制本页地址 ${text}`)
-      setTimeout(() => {
-        domainCopied.value = false
-      }, 2200)
-    }
+      await navigator.clipboard.writeText('https://10k.ren')
+    domainCopied.value = true
+    liveAnnouncement.value = '已复制域名 https://10k.ren'
+    scheduleTimer(() => {
+      domainCopied.value = false
+    }, 2000)
   }
   catch {
-    toast.error('当前环境不支持自动复制，请手动复制')
+    liveAnnouncement.value = '当前环境不支持自动复制，请手动复制 https://10k.ren'
   }
 }
+
+async function copyEmail() {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard)
+      await navigator.clipboard.writeText('mail@10k.ren')
+    emailCopied.value = true
+    liveAnnouncement.value = '已复制邮箱 mail@10k.ren'
+    scheduleTimer(() => {
+      emailCopied.value = false
+    }, 2000)
+  }
+  catch {
+    liveAnnouncement.value = '当前环境不支持自动复制，请手动复制 mail@10k.ren'
+  }
+}
+
+onMounted(() => {
+  const prefersReduced = typeof window !== 'undefined'
+    && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+
+  if (prefersReduced) {
+    applyChars(DOMAIN_CHARS)
+    isSettled.value = true
+    return
+  }
+
+  isSettled.value = false
+  slots.value.forEach((slot, idx) => {
+    slot.char = SEQUENCE_FRAMES[0]![idx] ?? ' '
+  })
+
+  scheduleTimer(() => {
+    applyChars(SEQUENCE_FRAMES[1]!)
+  }, 190)
+
+  scheduleTimer(() => {
+    displayMode.value = 'count'
+    applyChars(SEQUENCE_FRAMES[2]!)
+  }, 540)
+
+  scheduleTimer(() => {
+    displayMode.value = 'domain'
+    applyChars(SEQUENCE_FRAMES[3]!)
+    isSettled.value = true
+  }, 1020)
+})
+
+onBeforeUnmount(() => {
+  clearAllTimers()
+})
 </script>
 
 <template>
-  <div class="landing-shell">
-    <!-- Ambient Animated Background -->
-    <div aria-hidden="true" class="ambient-layer">
-      <div class="aurora-orb orb-cyan" />
-      <div class="aurora-orb orb-violet" />
-      <div class="aurora-orb orb-amber" />
-      <div class="grid-mesh" />
-      <div class="radial-vignette" />
-    </div>
+  <div class="chassis-root">
+    <span class="sr-only" aria-live="polite">{{ liveAnnouncement }}</span>
 
-    <main
-      class="
-        relative z-10 mx-auto flex min-h-svh w-full max-w-4xl flex-col
-        justify-between px-5 py-10
-        sm:px-8 sm:py-14
-      "
-    >
-      <!-- Top Bar: Domain Identity Badge -->
-      <header class="flex items-center justify-between gap-4">
-        <button
-          type="button"
-          class="domain-pill group"
-          title="点击复制 https://10k.ren"
-          @click="copyText('https://10k.ren', 'domain')"
-        >
-          <span class="pulse-dot" aria-hidden="true" />
-          <span
-            class="font-mono text-xs font-medium tracking-wider text-slate-200"
-          >
-            10k.ren
-          </span>
-          <span class="h-3 w-px bg-white/15" aria-hidden="true" />
-          <span
-            class="
-              text-[11px] text-slate-400 transition-colors
-              group-hover:text-cyan-300
-            "
-          >
-            {{ domainCopied ? '已复制' : 'DOMAIN VERIFIED' }}
-          </span>
-        </button>
-
-        <span
-          class="
-            hidden font-mono text-[11px] tracking-[0.2em] text-slate-500
-            uppercase
-            sm:inline
-          "
-        >
-          Tenth0usand · Portal
-        </span>
-      </header>
-
-      <!-- Hero Section: Kinetic Logo + Domain Intro -->
-      <section
-        class="
-          my-auto py-10
-          sm:py-12
-        "
-      >
-        <div class="flex flex-col items-center text-center">
-          <!-- Interactive Kinetic 10K Emblem -->
-          <div
-            class="emblem-stage mb-7"
-            @mousemove="handleHeroPointerMove"
-            @mouseleave="resetHeroTilt"
-          >
-            <div class="emblem-tilt" :style="tiltStyle">
-              <div class="emblem-glow" aria-hidden="true" />
-              <svg
-                viewBox="0 0 180 180"
-                class="
-                  size-36 drop-shadow-[0_14px_38px_rgba(34,211,238,0.22)]
-                  sm:size-44
-                "
-                role="img"
-                aria-label="10k.ren dynamic geometric logo"
-              >
-                <defs>
-                  <linearGradient id="ringA" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#38bdf8" />
-                    <stop offset="50%" stop-color="#818cf8" />
-                    <stop offset="100%" stop-color="#f472b6" stop-opacity="0.2" />
-                  </linearGradient>
-                  <linearGradient id="ringB" x1="100%" y1="0%" x2="0%" y2="100%">
-                    <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.9" />
-                    <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.35" />
-                    <stop offset="100%" stop-color="#a78bfa" />
-                  </linearGradient>
-                  <linearGradient id="coreGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stop-color="#0f172a" />
-                    <stop offset="100%" stop-color="#1e293b" />
-                  </linearGradient>
-                  <linearGradient id="textGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                    <stop offset="0%" stop-color="#e0f2fe" />
-                    <stop offset="50%" stop-color="#7dd3fc" />
-                    <stop offset="100%" stop-color="#c4b5fd" />
-                  </linearGradient>
-                </defs>
-
-                <!-- Outer Dashed Orbit -->
-                <g class="orbit-cw">
-                  <circle
-                    cx="90"
-                    cy="90"
-                    r="80"
-                    fill="none"
-                    stroke="url(#ringA)"
-                    stroke-width="1.5"
-                    stroke-dasharray="14 8 4 8"
-                    stroke-linecap="round"
-                  />
-                  <circle cx="90" cy="10" r="3" fill="#38bdf8" />
-                  <circle cx="170" cy="90" r="2.2" fill="#a78bfa" />
-                </g>
-
-                <!-- Counter-Rotating Inner Arc -->
-                <g class="orbit-ccw">
-                  <circle
-                    cx="90"
-                    cy="90"
-                    r="66"
-                    fill="none"
-                    stroke="url(#ringB)"
-                    stroke-width="1.4"
-                    stroke-dasharray="48 18 16 18"
-                    stroke-linecap="round"
-                  />
-                  <circle cx="90" cy="156" r="2.6" fill="#2dd4bf" />
-                </g>
-
-                <!-- Faceted Hex Core -->
-                <polygon
-                  points="90,34 138,62 138,118 90,146 42,118 42,62"
-                  fill="url(#coreGrad)"
-                  stroke="rgba(148, 163, 184, 0.32)"
-                  stroke-width="1.5"
-                />
-                <polygon
-                  points="90,41 132,65.5 132,114.5 90,139 48,114.5 48,65.5"
-                  fill="none"
-                  stroke="rgba(56, 189, 248, 0.25)"
-                  stroke-width="1"
-                />
-
-                <!-- Dynamic 10K Monogram -->
-                <text
-                  x="90"
-                  y="95"
-                  text-anchor="middle"
-                  fill="url(#textGrad)"
-                  font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
-                  font-size="30"
-                  font-weight="800"
-                  letter-spacing="1.5"
-                >
-                  10K
-                </text>
-                <text
-                  x="90"
-                  y="114"
-                  text-anchor="middle"
-                  fill="#94a3b8"
-                  font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
-                  font-size="9.5"
-                  font-weight="600"
-                  letter-spacing="2.8"
-                >
-                  .REN
-                </text>
-              </svg>
-            </div>
-          </div>
-
-          <!-- Shimmering Domain Headline & Brief -->
-          <h1
-            class="
-              hero-wordmark text-5xl font-bold tracking-tight
-              sm:text-6xl
-            "
-          >
-            10k.ren
-          </h1>
-          <p
-            class="
-              mt-3 text-base font-medium text-slate-300
-              sm:text-lg
-            "
-          >
-            Tenth0usand 的个人数字空间与常驻入口
-          </p>
-          <p class="mt-2 max-w-lg text-sm/relaxed text-slate-400">
-            本页域名为 <code
-              class="
-                rounded-sm bg-white/8 px-1.5 py-0.5 font-mono text-xs
-                text-cyan-300
-              "
-            >10k.ren</code> —— 汇聚个人博客、游戏主页与常用联络方式，折腾技术、记录日常。
-          </p>
-        </div>
-
-        <!-- 4 Quick-Link Bento Grid -->
-        <div
-          class="
-            mt-10 grid grid-cols-1 gap-4
-            sm:grid-cols-2
-          "
-        >
-          <!-- 1. 10k 导航页 (Coming Soon) -->
+    <div class="chassis-wrap">
+      <!-- Main Industrial Instrument Chassis -->
+      <div class="chassis-panel">
+        <!-- Top Etched Nameplate Bar (~44px) -->
+        <header class="chassis-topbar">
           <button
             type="button"
-            class="glass-card text-left"
-            :class="{ 'is-wobbling': navWobble }"
-            @mousemove="handleCardPointerMove('nav', $event)"
-            @mouseleave="handleCardPointerLeave('nav')"
-            @click="handleNavSoonClick"
+            class="topbar-brand"
+            title="点击复制域名 https://10k.ren"
+            @click="copyDomain"
           >
-            <div class="card-spotlight" :style="spotlightStyle('nav')" aria-hidden="true" />
-            <div class="relative z-10 flex items-start justify-between gap-3">
-              <div
-                class="
-                  icon-badge border-amber-400/25 bg-amber-400/10 text-amber-300
-                "
-              >
-                <svg viewBox="0 0 24 24" class="size-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="12" cy="12" r="9" />
-                  <polygon points="15.5 8.5 13.4 13.4 8.5 15.5 10.6 10.6 15.5 8.5" />
-                </svg>
-              </div>
-              <span
-                class="
-                  inline-flex items-center gap-1.5 rounded-full border
-                  border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 text-[11px]
-                  font-medium text-amber-300
-                "
-              >
-                <span class="size-1.5 animate-pulse rounded-full bg-amber-400" aria-hidden="true" />
-                还没做好 · Coming Soon
+            <svg
+              viewBox="0 0 20 20"
+              class="size-4 shrink-0"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              aria-hidden="true"
+            >
+              <circle cx="10" cy="10" r="7.25" />
+              <line x1="10" y1="1.5" x2="10" y2="5.5" />
+              <line x1="10" y1="14.5" x2="10" y2="18.5" />
+              <line x1="1.5" y1="10" x2="5.5" y2="10" />
+              <line x1="14.5" y1="10" x2="18.5" y2="10" />
+              <circle cx="10" cy="10" r="1.6" fill="currentColor" stroke="none" />
+            </svg>
+            <span class="mono-label">10K.REN // DOMAIN INDEX</span>
+            <span class="topbar-copy-chip" :class="{ 'is-copied': domainCopied }">
+              <span v-if="domainCopied" class="led-dot led-vermilion" aria-hidden="true" />
+              <span>{{ domainCopied ? 'COPIED ✓' : 'COPY' }}</span>
+            </span>
+          </button>
+
+          <div class="topbar-owner" :class="{ 'is-count-mode': displayMode === 'count' }">
+            <span
+              class="led-dot" :class="displayMode === 'count' ? `led-vermilion` : `
+                led-idle
+              `" aria-hidden="true"
+            />
+            <span class="mono-label">OWNER · TENTH0USAND</span>
+          </div>
+        </header>
+
+        <!-- Upper Stage (~58%): 7-Slot Mechanical Split-Flap Counter -->
+        <section class="upper-stage" aria-label="10k.ren 机械域名计数器">
+          <button
+            type="button"
+            class="counter-housing"
+            :aria-label="displayMode === 'domain' ? '当前显示 10k.ren，点击临时拨回 10,000' : '当前显示 10,000，点击恢复 10k.ren'"
+            @click="triggerDisplayToggle"
+          >
+            <div class="bezel-screws" aria-hidden="true">
+              <span class="screw-head" />
+              <span class="bezel-etched-tag">
+                CH-MAIN · {{ displayMode === 'domain' ? 'DOMAIN LOCK' : 'TENTH0USAND' }}
               </span>
+              <span class="screw-head" />
             </div>
-            <div class="relative z-10 mt-5">
+
+            <div class="flap-grid" role="img" aria-label="10k.ren">
               <div
-                class="
-                  flex items-center gap-2 text-base font-semibold text-slate-100
-                "
+                v-for="(slot, index) in slots"
+                :key="index"
+                class="flap-slot"
+                :class="{ 'is-sep': slot.isSeparator, 'is-blank': slot.char === ' ' }"
               >
-                10k 导航页
+                <div
+                  :key="slot.flipKey"
+                  class="flap-card"
+                  :style="{ animationDelay: `${index * 22}ms` }"
+                >
+                  <div class="flap-half flap-top">
+                    <span class="flap-glyph">{{ slot.char === ' ' ? '\u00A0' : slot.char }}</span>
+                  </div>
+                  <div class="flap-half flap-bottom">
+                    <span class="flap-glyph">{{ slot.char === ' ' ? '\u00A0' : slot.char }}</span>
+                  </div>
+                  <div class="flap-hinge" aria-hidden="true" />
+                </div>
               </div>
-              <p class="mt-1 text-xs/relaxed text-slate-400">
-                自建服务与常用书签总览（页面仍在打磨中，点击查看状态）
-              </p>
+            </div>
+
+            <div class="bezel-footer-strip">
+              <span class="bezel-hint">
+                {{ displayMode === 'domain' ? 'CLICK TO ROLL 10,000' : 'ROLLING BACK TO 10k.ren' }}
+              </span>
+              <span class="bezel-mode-dots" aria-hidden="true">
+                <span class="mode-dot" :class="{ 'is-active': displayMode === 'domain' }" />
+                <span class="mode-dot" :class="{ 'is-active': displayMode === 'count' }" />
+              </span>
             </div>
           </button>
 
-          <!-- 2. Blog -->
+          <p class="domain-caption">
+            本页域名为 <strong class="caption-domain">10k.ren</strong> — Tenth0usand 的个人数字入口与常用路由面板
+          </p>
+        </section>
+
+        <!-- Lower Stage (~42%): 4-Channel Rack Patchbay -->
+        <section class="patchbay-grid" aria-label="快捷入口配线槽位">
+          <!-- Slot 01: 10k 导航页 (WIP Guard Cover) -->
+          <button
+            type="button"
+            class="rack-slot slot-wip"
+            @click="handleNavGuardClick"
+          >
+            <div class="slot-header">
+              <div class="slot-id-row">
+                <span class="slot-num">01</span>
+                <span
+                  class="led-dot" :class="guardActive ? 'led-amber-bright' : `
+                    led-amber
+                  `" aria-hidden="true"
+                />
+              </div>
+              <span class="slot-tag-wip">WIP</span>
+            </div>
+
+            <div class="slot-title-block">
+              <div class="slot-engraved-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" class="size-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square">
+                  <rect x="3" y="3" width="18" height="18" rx="1" />
+                  <line x1="3" y1="9" x2="21" y2="9" />
+                  <line x1="9" y1="9" x2="9" y2="21" />
+                </svg>
+              </div>
+              <h2 class="slot-title">
+                10k 导航页
+              </h2>
+            </div>
+
+            <!-- Guard cover covers ONLY lower status/trigger bay so title remains readable -->
+            <div class="wip-guard-cover" :class="{ 'is-lifted': guardActive }">
+              <span class="guard-label">{{ guardMessage }}</span>
+            </div>
+          </button>
+
+          <!-- Slot 02: 我的 Blog -->
           <a
             href="https://blog.10k.ren/"
             target="_blank"
             rel="noopener noreferrer"
-            class="glass-card group"
-            @mousemove="handleCardPointerMove('blog', $event)"
-            @mouseleave="handleCardPointerLeave('blog')"
+            class="rack-slot slot-link"
           >
-            <div class="card-spotlight" :style="spotlightStyle('blog')" aria-hidden="true" />
-            <div class="relative z-10 flex items-start justify-between gap-3">
-              <div
-                class="
-                  icon-badge border-cyan-400/25 bg-cyan-400/10 text-cyan-300
-                "
-              >
-                <svg viewBox="0 0 24 24" class="size-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
-                  <path d="M8 7h8" />
-                  <path d="M8 11h6" />
-                </svg>
+            <div class="slot-header">
+              <div class="slot-id-row">
+                <span class="slot-num">02</span>
+                <span class="led-dot led-vermilion-hover" aria-hidden="true" />
               </div>
-              <span class="arrow-chip">
-                <svg
-                  viewBox="0 0 24 24" class="
-                    size-3.5 transition-transform duration-200
-                    group-hover:translate-x-0.5 group-hover:-translate-y-0.5
-                  " fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
-                >
-                  <path d="M7 17 17 7" />
-                  <path d="M7 7h10v10" />
-                </svg>
-              </span>
+              <span class="slot-ext" aria-hidden="true">OPEN ↗</span>
             </div>
-            <div class="relative z-10 mt-5">
-              <div
-                class="
-                  text-base font-semibold text-slate-100 transition-colors
-                  group-hover:text-cyan-200
-                "
-              >
-                我的 Blog
+
+            <div class="slot-title-block">
+              <div class="slot-engraved-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" class="size-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square">
+                  <path d="M5 3h11l3 3v15H5z" />
+                  <line x1="8.5" y1="10" x2="15.5" y2="10" />
+                  <line x1="8.5" y1="14" x2="15.5" y2="14" />
+                  <line x1="8.5" y1="18" x2="12.5" y2="18" />
+                </svg>
               </div>
-              <p class="mt-1 font-mono text-xs text-slate-400">
-                blog.10k.ren · 技术记录与随笔
-              </p>
+              <h2 class="slot-title">
+                我的 Blog
+              </h2>
+            </div>
+
+            <div class="slot-meta">
+              <span class="slot-endpoint">blog.10k.ren</span>
+              <span class="slot-desc">技术记录与日常随笔</span>
             </div>
           </a>
 
-          <!-- 3. Steam Profile -->
+          <!-- Slot 03: Steam Profile -->
           <a
             href="https://steamcommunity.com/id/tenth0usand/"
             target="_blank"
             rel="noopener noreferrer"
-            class="glass-card group"
-            @mousemove="handleCardPointerMove('steam', $event)"
-            @mouseleave="handleCardPointerLeave('steam')"
+            class="rack-slot slot-link"
           >
-            <div class="card-spotlight" :style="spotlightStyle('steam')" aria-hidden="true" />
-            <div class="relative z-10 flex items-start justify-between gap-3">
-              <div
-                class="
-                  icon-badge border-indigo-400/25 bg-indigo-400/10
-                  text-indigo-300
-                "
-              >
-                <svg viewBox="0 0 24 24" class="size-5" fill="currentColor" aria-hidden="true">
+            <div class="slot-header">
+              <div class="slot-id-row">
+                <span class="slot-num">03</span>
+                <span class="led-dot led-vermilion-hover" aria-hidden="true" />
+              </div>
+              <span class="slot-ext" aria-hidden="true">OPEN ↗</span>
+            </div>
+
+            <div class="slot-title-block">
+              <div class="slot-engraved-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" class="size-5" fill="currentColor">
                   <path d="M11.98 2a10 10 0 0 0-9.8 8.05l5.3 2.19a2.84 2.84 0 0 1 1.6-.49l.13.01 2.36-3.42v-.05a3.78 3.78 0 1 1 3.78 3.78h-.09l-3.36 2.4c0 .04.01.09.01.14a2.84 2.84 0 0 1-5.62.58l-3.81-1.57A10 10 0 1 0 11.98 2Zm-3.6 15.17a2.14 2.14 0 0 0 2.79-1.15 2.13 2.13 0 0 0-1.15-2.79l-1.36-.56a1.61 1.61 0 0 1 2.09-.86 1.6 1.6 0 0 1 .86 2.09 1.61 1.61 0 0 1-.86.86l1.36.56a2.14 2.14 0 0 0-3.73 1.85Zm8.99-7.95a2.52 2.52 0 1 0-5.04 0 2.52 2.52 0 0 0 5.04 0Zm-4.4 0a1.89 1.89 0 1 1 3.78 0 1.89 1.89 0 0 1-3.78 0Z" />
                 </svg>
               </div>
-              <span class="arrow-chip">
-                <svg
-                  viewBox="0 0 24 24" class="
-                    size-3.5 transition-transform duration-200
-                    group-hover:translate-x-0.5 group-hover:-translate-y-0.5
-                  " fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
-                >
-                  <path d="M7 17 17 7" />
-                  <path d="M7 7h10v10" />
-                </svg>
-              </span>
-            </div>
-            <div class="relative z-10 mt-5">
-              <div
-                class="
-                  text-base font-semibold text-slate-100 transition-colors
-                  group-hover:text-indigo-200
-                "
-              >
+              <h2 class="slot-title">
                 Steam Profile
-              </div>
-              <p class="mt-1 font-mono text-xs text-slate-400">
-                ID: tenth0usand · 游戏库与动态
-              </p>
+              </h2>
+            </div>
+
+            <div class="slot-meta">
+              <span class="slot-endpoint">id/tenth0usand</span>
+              <span class="slot-desc">个人游戏库与动态主页</span>
             </div>
           </a>
 
-          <!-- 4. Mail -->
-          <a
-            href="mailto:mail@10k.ren"
-            class="glass-card group"
-            @mousemove="handleCardPointerMove('mail', $event)"
-            @mouseleave="handleCardPointerLeave('mail')"
-          >
-            <div class="card-spotlight" :style="spotlightStyle('mail')" aria-hidden="true" />
-            <div class="relative z-10 flex items-start justify-between gap-3">
-              <div
-                class="
-                  icon-badge border-emerald-400/25 bg-emerald-400/10
-                  text-emerald-300
-                "
-              >
-                <svg viewBox="0 0 24 24" class="size-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect width="20" height="16" x="2" y="4" rx="2" />
-                  <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-                </svg>
+          <!-- Slot 04: 我的邮箱 (Non-interactive wrapper with SIBLING <a> and <button>) -->
+          <div class="rack-slot slot-mail-container">
+            <a
+              href="mailto:mail@10k.ren"
+              class="mail-primary-zone"
+              aria-label="发送邮件至 mail@10k.ren"
+            >
+              <div class="slot-header">
+                <div class="slot-id-row">
+                  <span class="slot-num">04</span>
+                  <span class="led-dot led-vermilion-hover" aria-hidden="true" />
+                </div>
+                <span class="slot-ext" aria-hidden="true">MAIL ↗</span>
               </div>
+
+              <div class="slot-title-block">
+                <div class="slot-engraved-mark" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" class="size-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square">
+                    <rect x="3" y="5" width="18" height="14" rx="1" />
+                    <path d="M3.5 6.5 12 13l8.5-6.5" />
+                  </svg>
+                </div>
+                <h2 class="slot-title">
+                  我的邮箱
+                </h2>
+              </div>
+
+              <div class="mail-address-row">
+                <span class="slot-endpoint mail-endpoint-link">mail@10k.ren</span>
+              </div>
+            </a>
+
+            <div class="mail-copy-bar">
               <button
                 type="button"
-                class="
-                  inline-flex items-center gap-1 rounded-full border
-                  border-white/12 bg-white/6 px-2.5 py-1 text-[11px]
-                  text-slate-300 transition-colors
-                  hover:border-emerald-400/40 hover:bg-emerald-400/15
-                  hover:text-emerald-200
-                "
-                title="复制邮箱地址"
-                @click.stop.prevent="copyText('mail@10k.ren', 'email')"
+                class="mail-copy-btn"
+                :class="{ 'is-copied': emailCopied }"
+                @click="copyEmail"
               >
-                <svg
-                  v-if="emailCopied" viewBox="0 0 24 24" class="
-                    size-3 text-emerald-300
-                  " fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
-                >
-                  <path d="M20 6 9 17l-5-5" />
-                </svg>
-                <svg v-else viewBox="0 0 24 24" class="size-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-                  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-                </svg>
-                <span>{{ emailCopied ? '已复制' : '复制' }}</span>
+                <span
+                  class="led-dot"
+                  :class="emailCopied ? 'led-vermilion' : 'led-idle'"
+                  aria-hidden="true"
+                />
+                <span>{{ emailCopied ? 'COPIED ✓' : 'COPY ADDRESS' }}</span>
               </button>
             </div>
-            <div class="relative z-10 mt-5">
-              <div
-                class="
-                  text-base font-semibold text-slate-100 transition-colors
-                  group-hover:text-emerald-200
-                "
-              >
-                我的邮箱
-              </div>
-              <p class="mt-1 font-mono text-xs text-slate-400">
-                mail@10k.ren · 点击发信或复制
-              </p>
-            </div>
-          </a>
-        </div>
-      </section>
+          </div>
+        </section>
+      </div>
 
-      <!-- Minimalist Footer with Discreet Dashboard Trigger -->
-      <footer
-        class="
-          flex items-center justify-between gap-4 border-t border-white/8 pt-5
-          text-xs text-slate-500
-        "
-      >
-        <span class="font-mono">© {{ new Date().getFullYear() }} 10k.ren</span>
-
+      <!-- Exterior Recessed Footer -->
+      <footer class="exterior-footer">
+        <span class="footer-copy">© {{ new Date().getFullYear() }} 10k.ren</span>
         <NuxtLink
           to="/dashboard"
-          class="
-            inline-flex items-center gap-1.5 rounded-md border border-white/8
-            bg-white/3 px-2.5 py-1 font-mono text-[11px] text-slate-400
-            opacity-35 transition-all duration-200
-            hover:border-white/20 hover:bg-white/8 hover:text-slate-200
-            hover:opacity-95
-            focus-visible:opacity-100
-          "
-          title="前往仪表盘 (10k.ren/dashboard)"
+          class="dashboard-nameplate"
+          title="前往后台仪表盘 (10k.ren/dashboard)"
         >
-          <svg viewBox="0 0 24 24" class="size-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect width="7" height="9" x="3" y="3" rx="1" />
-            <rect width="7" height="5" x="14" y="3" rx="1" />
-            <rect width="7" height="9" x="14" y="12" rx="1" />
-            <rect width="7" height="5" x="3" y="16" rx="1" />
-          </svg>
-          <span>Dashboard</span>
+          <span>SVC // /dashboard</span>
+          <span aria-hidden="true">↗</span>
         </NuxtLink>
       </footer>
-    </main>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.landing-shell {
-  position: relative;
+/* Hard-isolated warm stone-gray industrial palette (immune to global .dark) */
+.chassis-root {
+  --bg-desk: #eae6df;
+  --bg-panel: #f2efe9;
+  --bg-slot-hover: #ebe7df;
+  --hairline: #cfc9be;
+  --hairline-strong: #b9b1a4;
+  --ink-primary: #1a1a19;
+  --ink-secondary: #6e6a63;
+  --bezel-bg: #18191b;
+  --flap-top: #232529;
+  --flap-bottom: #1d1f23;
+  --flap-hinge: #0c0d0f;
+  --ink-ivory: #f5f2eb;
+  --signal-vermilion: #d9411e;
+  --signal-amber: #c27d1a;
+
   min-height: 100svh;
+  width: 100%;
+  background-color: var(--bg-desk);
+  color: var(--ink-primary);
+  font-family:
+    'IBM Plex Sans',
+    -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(14px, 2.8vw, 36px);
+  box-sizing: border-box;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
   overflow: hidden;
-  background-color: #07090f;
-  color: #f8fafc;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
-.ambient-layer {
-  pointer-events: none;
-  position: fixed;
-  inset: 0;
+.chassis-wrap {
+  width: 100%;
+  max-width: 1120px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.chassis-panel {
+  background-color: var(--bg-panel);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 4px;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.7) inset,
+    0 14px 32px -24px rgba(26, 26, 25, 0.25);
   overflow: hidden;
 }
 
-.aurora-orb {
-  position: absolute;
-  border-radius: 9999px;
-  filter: blur(90px);
-  opacity: 0.34;
-  will-change: transform;
+.mono-label {
+  font-family: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
-.orb-cyan {
-  top: -14%;
-  left: -8%;
-  width: 34rem;
-  height: 34rem;
-  background: radial-gradient(circle, rgba(56, 189, 248, 0.45), transparent 70%);
-  animation: driftA 18s ease-in-out infinite alternate;
+/* Top Nameplate Bar */
+.chassis-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--hairline);
 }
 
-.orb-violet {
-  right: -10%;
-  bottom: -16%;
-  width: 38rem;
-  height: 38rem;
-  background: radial-gradient(circle, rgba(139, 92, 246, 0.38), transparent 70%);
-  animation: driftB 22s ease-in-out infinite alternate;
-}
-
-.orb-amber {
-  top: 42%;
-  left: 55%;
-  width: 22rem;
-  height: 22rem;
-  opacity: 0.16;
-  background: radial-gradient(circle, rgba(45, 212, 191, 0.4), transparent 72%);
-  animation: driftA 25s ease-in-out infinite alternate-reverse;
-}
-
-.grid-mesh {
-  position: absolute;
-  inset: 0;
-  background-image:
-    linear-gradient(to right, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
-  background-size: 44px 44px;
-  mask-image: radial-gradient(circle at 50% 42%, rgba(0, 0, 0, 0.9) 18%, transparent 78%);
-}
-
-.radial-vignette {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(circle at 50% 35%, transparent 30%, rgba(5, 7, 13, 0.85) 100%);
-}
-
-.domain-pill {
+.topbar-brand {
   display: inline-flex;
   align-items: center;
-  gap: 0.55rem;
-  border-radius: 9999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(15, 23, 42, 0.65);
-  padding: 0.4rem 0.85rem;
-  backdrop-filter: blur(14px);
+  gap: 10px;
+  color: var(--ink-primary);
+  background: transparent;
+  border: none;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.topbar-brand:hover .topbar-copy-chip,
+.topbar-brand:focus-visible .topbar-copy-chip {
+  border-color: var(--ink-primary);
+  color: var(--ink-primary);
+}
+
+.topbar-copy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  padding: 2px 7px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 2px;
+  color: var(--ink-secondary);
   transition:
-    border-color 0.2s ease,
-    background-color 0.2s ease,
-    transform 0.2s ease;
+    border-color 160ms ease,
+    color 160ms ease,
+    background-color 160ms ease;
 }
 
-.domain-pill:hover {
-  border-color: rgba(56, 189, 248, 0.45);
-  background: rgba(15, 23, 42, 0.85);
+.topbar-copy-chip.is-copied {
+  background-color: var(--bezel-bg);
+  border-color: var(--bezel-bg);
+  color: var(--ink-ivory);
 }
 
-.pulse-dot {
-  position: relative;
+.topbar-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-secondary);
+  transition: color 180ms ease;
+}
+
+.topbar-owner.is-count-mode {
+  color: var(--signal-vermilion);
+}
+
+/* LED Dots */
+.led-dot {
   display: inline-block;
-  width: 0.48rem;
-  height: 0.48rem;
+  width: 7px;
+  height: 7px;
   border-radius: 9999px;
-  background: #34d399;
-  box-shadow: 0 0 12px rgba(52, 211, 153, 0.85);
+  flex-shrink: 0;
+  transition:
+    background-color 180ms ease,
+    box-shadow 180ms ease;
 }
 
-.pulse-dot::after {
-  content: '';
-  position: absolute;
-  inset: -3px;
-  border-radius: 9999px;
-  border: 1px solid rgba(52, 211, 153, 0.65);
-  animation: pingSlow 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+.led-idle {
+  background-color: #b7b0a3;
 }
 
-.emblem-stage {
+.led-vermilion {
+  background-color: var(--signal-vermilion);
+  box-shadow: 0 0 8px rgba(217, 65, 30, 0.55);
+}
+
+.led-amber {
+  background-color: var(--signal-amber);
+}
+
+.led-amber-bright {
+  background-color: #e0911e;
+  box-shadow: 0 0 8px rgba(194, 125, 26, 0.6);
+}
+
+/* Upper Stage (~58%) */
+.upper-stage {
+  padding: clamp(24px, 4.6vw, 56px) clamp(12px, 4vw, 48px) clamp(22px, 3.6vw, 42px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.counter-housing {
+  width: 100%;
+  max-width: 760px;
+  background-color: var(--bezel-bg);
+  border: 1px solid #0e0f11;
+  border-radius: 6px;
+  padding: clamp(10px, 1.8vw, 16px) clamp(8px, 2vw, 20px);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.08) inset,
+    0 12px 28px -18px rgba(0, 0, 0, 0.55);
+  cursor: pointer;
+  text-align: left;
+  transition: transform 140ms ease;
+}
+
+.counter-housing:active {
+  transform: translateY(1px);
+}
+
+.bezel-screws {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.screw-head {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background-color: #2f3238;
+  border: 1px solid #0e0f11;
+}
+
+.bezel-etched-tag {
+  font-family: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: #8c8982;
+}
+
+/* 3 + 0.48fr + 3 7-Slot Grid */
+.flap-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) 0.48fr repeat(3, minmax(0, 1fr));
+  gap: clamp(3px, 1vw, 10px);
+  width: 100%;
+}
+
+.flap-slot {
   position: relative;
-  padding: 0.5rem;
+  perspective: 680px;
 }
 
-.emblem-tilt {
+.flap-card {
   position: relative;
-  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform;
+  width: 100%;
+  height: clamp(66px, 12vw, 122px);
+  border-radius: 3px;
+  border: 1px solid #0e0f11;
+  overflow: hidden;
+  background-color: var(--flap-bottom);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.45);
+  animation: flapSnap 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: center center;
 }
 
-.emblem-glow {
+.flap-slot.is-sep .flap-card {
+  background-color: #16171a;
+}
+
+.flap-half {
   position: absolute;
-  inset: 14%;
+  left: 0;
+  right: 0;
+  height: 50%;
+  overflow: hidden;
+  display: flex;
+  justify-content: center;
+}
+
+.flap-top {
+  top: 0;
+  align-items: flex-end;
+  background: linear-gradient(180deg, #27292e 0%, var(--flap-top) 100%);
+}
+
+.flap-bottom {
+  bottom: 0;
+  align-items: flex-start;
+  background: linear-gradient(180deg, #191b1f 0%, var(--flap-bottom) 35%);
+}
+
+.flap-glyph {
+  font-family: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: clamp(1.75rem, 7.2vw, 5.2rem);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-ivory);
+  user-select: none;
+}
+
+.flap-top .flap-glyph {
+  transform: translateY(50%);
+}
+
+.flap-bottom .flap-glyph {
+  transform: translateY(-50%);
+}
+
+.flap-hinge {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background-color: rgba(12, 13, 15, 0.72);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.bezel-footer-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+}
+
+.bezel-hint {
+  font-family: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: #7c7972;
+}
+
+.bezel-mode-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mode-dot {
+  width: 5px;
+  height: 5px;
   border-radius: 9999px;
-  background: radial-gradient(circle, rgba(56, 189, 248, 0.3), rgba(167, 139, 250, 0.16) 55%, transparent 75%);
-  filter: blur(22px);
-  animation: breathe 4.5s ease-in-out infinite;
+  background-color: #3a3d45;
 }
 
-.orbit-cw {
-  transform-origin: 90px 90px;
-  animation: spinCW 26s linear infinite;
+.mode-dot.is-active {
+  background-color: var(--signal-vermilion);
 }
 
-.orbit-ccw {
-  transform-origin: 90px 90px;
-  animation: spinCCW 19s linear infinite;
+.domain-caption {
+  margin: 0;
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--ink-secondary);
 }
 
-.hero-wordmark {
-  background: linear-gradient(110deg, #f8fafc 10%, #7dd3fc 42%, #c4b5fd 72%, #f8fafc 95%);
-  background-size: 220% auto;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: shimmerText 7s ease-in-out infinite;
+.caption-domain {
+  font-family: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  color: var(--ink-primary);
 }
 
-.glass-card {
+/* Lower Stage: 4-Channel Rack Patchbay (Unified top-aligned icon + title baseline) */
+.patchbay-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.rack-slot {
   position: relative;
   display: flex;
   flex-direction: column;
+  justify-content: flex-start;
+  min-height: 218px;
+  padding: 20px;
+  background-color: var(--bg-panel);
+  border: none;
+  border-right: 1px solid var(--hairline);
+  text-align: left;
+  color: var(--ink-primary);
+  text-decoration: none;
+  transition:
+    background-color 160ms ease,
+    transform 120ms ease;
+}
+
+.rack-slot:last-child {
+  border-right: none;
+}
+
+.slot-link {
+  cursor: pointer;
+}
+
+.slot-link:hover {
+  background-color: var(--bg-slot-hover);
+}
+
+.slot-link:active {
+  transform: translateY(2px);
+}
+
+.slot-link:hover .led-vermilion-hover,
+.mail-primary-zone:hover .led-vermilion-hover {
+  background-color: var(--signal-vermilion);
+  box-shadow: 0 0 8px rgba(217, 65, 30, 0.55);
+}
+
+.led-vermilion-hover {
+  background-color: #b7b0a3;
+}
+
+.slot-link:hover .slot-ext,
+.mail-primary-zone:hover .slot-ext {
+  color: var(--signal-vermilion);
+}
+
+.slot-header {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  overflow: hidden;
-  border-radius: 1.1rem;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: linear-gradient(145deg, rgba(15, 23, 42, 0.72), rgba(15, 23, 42, 0.45));
-  padding: 1.35rem;
-  backdrop-filter: blur(16px);
+  gap: 8px;
+  min-height: 22px;
+}
+
+.slot-id-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.slot-num {
+  font-family: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ink-secondary);
+}
+
+.slot-ext {
+  font-family: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--ink-secondary);
+  transition: color 160ms ease;
+}
+
+.slot-tag-wip {
+  font-family: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 1px 6px;
+  border: 1px solid rgba(194, 125, 26, 0.45);
+  border-radius: 2px;
+  color: #935b0d;
+  background-color: rgba(194, 125, 26, 0.1);
+}
+
+/* All 4 slots share identical 24px top offset after slot-header -> same baseline */
+.slot-title-block {
+  margin-top: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Etched flush hardware marking (replaces generic rounded UI library box) */
+.slot-engraved-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 24px;
+  height: 24px;
+  color: var(--ink-primary);
+}
+
+.slot-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink-primary);
+}
+
+.slot-meta {
+  margin-top: auto;
+  padding-top: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.slot-endpoint {
+  font-family: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  word-break: break-all;
+}
+
+.slot-desc {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+/* Slot 01 Diagonal Guard Cover (covers lower status bay only) */
+.slot-wip {
+  cursor: pointer;
+}
+
+.slot-wip:hover {
+  background-color: #eeeadf;
+}
+
+.wip-guard-cover {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid rgba(194, 125, 26, 0.45);
+  border-radius: 2px;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(194, 125, 26, 0.14),
+    rgba(194, 125, 26, 0.14) 6px,
+    rgba(242, 239, 233, 0.7) 6px,
+    rgba(242, 239, 233, 0.7) 12px
+  );
   transition:
-    transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.25s ease,
-    box-shadow 0.25s ease;
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease;
 }
 
-.glass-card:hover {
-  transform: translateY(-3px);
-  border-color: rgba(125, 211, 252, 0.34);
-  box-shadow: 0 18px 36px -18px rgba(14, 165, 233, 0.35);
+.wip-guard-cover.is-lifted {
+  transform: translateY(-8px);
+  border-color: var(--signal-amber);
 }
 
-.card-spotlight {
-  pointer-events: none;
-  position: absolute;
-  inset: 0;
-  transition: opacity 0.25s ease;
+.guard-label {
+  font-family: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: #7c4d08;
 }
 
-.icon-badge {
+/* Slot 04 Sibling Layout for Mail (zero extra wrapper padding, identical baseline) */
+.rack-slot.slot-mail-container {
+  padding: 0;
+}
+
+.mail-primary-zone {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  padding: 20px 20px 10px;
+  text-decoration: none;
+  color: var(--ink-primary);
+  transition: background-color 160ms ease;
+}
+
+.mail-primary-zone:hover {
+  background-color: var(--bg-slot-hover);
+}
+
+.mail-primary-zone:hover .mail-endpoint-link {
+  text-decoration: underline;
+  text-decoration-color: var(--signal-vermilion);
+  text-underline-offset: 4px;
+}
+
+.mail-address-row {
+  margin-top: auto;
+  padding-top: 16px;
+}
+
+.mail-copy-bar {
+  padding: 10px 20px 20px;
+  border-top: 1px dashed var(--hairline);
+}
+
+.mail-copy-btn {
+  width: 100%;
+  min-height: 36px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: 0.75rem;
-  border-width: 1px;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 2px;
+  background-color: #ebe7df;
+  color: var(--ink-primary);
+  font-family: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    border-color 150ms ease,
+    transform 100ms ease;
 }
 
-.arrow-chip {
+.mail-copy-btn:hover {
+  border-color: var(--ink-primary);
+  background-color: #e4dfd5;
+}
+
+.mail-copy-btn:active {
+  transform: translateY(1px);
+}
+
+.mail-copy-btn.is-copied {
+  background-color: var(--bezel-bg);
+  border-color: var(--bezel-bg);
+  color: var(--ink-ivory);
+}
+
+/* Discreet Exterior Footer */
+.exterior-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 4px;
+}
+
+.footer-copy {
+  font-family: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+.dashboard-nameplate {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 1.85rem;
-  height: 1.85rem;
-  border-radius: 9999px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.04);
-  color: #94a3b8;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 3px;
+  background-color: rgba(242, 239, 233, 0.55);
+  color: rgba(26, 26, 25, 0.58);
+  font-family: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-decoration: none;
   transition:
-    border-color 0.2s ease,
-    color 0.2s ease;
+    color 160ms ease,
+    border-color 160ms ease,
+    background-color 160ms ease;
 }
 
-.glass-card:hover .arrow-chip {
-  border-color: rgba(125, 211, 252, 0.35);
-  color: #e2e8f0;
+.dashboard-nameplate:hover,
+.dashboard-nameplate:focus-visible {
+  color: var(--ink-primary);
+  border-color: var(--hairline-strong);
+  background-color: var(--bg-panel);
 }
 
-.is-wobbling {
-  animation: gentleShake 0.42s ease-in-out;
-}
-
-@keyframes spinCW {
-  from {
-    transform: rotate(0deg);
+@keyframes flapSnap {
+  0% {
+    transform: rotateX(-78deg);
   }
-  to {
-    transform: rotate(360deg);
+  72% {
+    transform: rotateX(7deg);
   }
-}
-
-@keyframes spinCCW {
-  from {
-    transform: rotate(360deg);
-  }
-  to {
-    transform: rotate(0deg);
-  }
-}
-
-@keyframes shimmerText {
-  0%,
   100% {
-    background-position: 0% 50%;
-  }
-  50% {
-    background-position: 100% 50%;
+    transform: rotateX(0deg);
   }
 }
 
-@keyframes breathe {
-  0%,
-  100% {
-    opacity: 0.55;
-    transform: scale(0.95);
+/* Tablet & 200% zoom (640px - 959px): crisp 2x2 grid */
+@media (max-width: 959px) {
+  .patchbay-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  50% {
-    opacity: 0.9;
-    transform: scale(1.06);
+
+  .rack-slot {
+    min-height: 184px;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .rack-slot:nth-child(2n) {
+    border-right: none;
+  }
+
+  .rack-slot:nth-last-child(-n + 2) {
+    border-bottom: none;
   }
 }
 
-@keyframes driftA {
-  from {
-    transform: translate3d(0, 0, 0) scale(1);
+/* Mobile (< 640px): stacked vertical rack strips, identical padding, continuous 1px dividers */
+@media (max-width: 639px) {
+  .chassis-root {
+    padding: 12px 10px;
   }
-  to {
-    transform: translate3d(40px, 28px, 0) scale(1.08);
-  }
-}
 
-@keyframes driftB {
-  from {
-    transform: translate3d(0, 0, 0) scale(1);
+  .chassis-topbar {
+    padding: 8px 14px;
   }
-  to {
-    transform: translate3d(-44px, -24px, 0) scale(1.1);
-  }
-}
 
-@keyframes pingSlow {
-  75%,
-  100% {
-    transform: scale(2.1);
-    opacity: 0;
+  .topbar-owner {
+    display: none;
   }
-}
 
-@keyframes gentleShake {
-  0%,
-  100% {
-    transform: translateX(0);
+  .upper-stage {
+    padding: 20px 10px 18px;
+    gap: 14px;
   }
-  25% {
-    transform: translateX(-4px);
+
+  .counter-housing {
+    padding: 10px 8px;
   }
-  50% {
-    transform: translateX(4px);
+
+  .patchbay-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
-  75% {
-    transform: translateX(-2px);
+
+  .patchbay-grid > .rack-slot {
+    min-height: 0;
+    padding: 16px;
+    border-right: none;
+  }
+
+  .patchbay-grid > .rack-slot.slot-mail-container {
+    padding: 0;
+  }
+
+  .patchbay-grid > .rack-slot:not(:last-child) {
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .patchbay-grid > .rack-slot:last-child {
+    border-bottom: none;
+  }
+
+  .slot-title-block {
+    margin-top: 16px;
+    gap: 8px;
+  }
+
+  .slot-meta {
+    padding-top: 14px;
+  }
+
+  .wip-guard-cover {
+    margin-top: 14px;
+  }
+
+  .mail-primary-zone {
+    padding: 16px 16px 10px;
+  }
+
+  .mail-address-row {
+    padding-top: 12px;
+  }
+
+  .mail-copy-bar {
+    padding: 10px 16px 16px;
+  }
+
+  .mail-copy-btn {
+    min-height: 44px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .aurora-orb,
-  .orbit-cw,
-  .orbit-ccw,
-  .emblem-glow,
-  .hero-wordmark,
-  .pulse-dot::after {
+  .flap-card,
+  .wip-guard-cover,
+  .counter-housing,
+  .rack-slot {
     animation: none !important;
+    transition: none !important;
   }
 }
 </style>

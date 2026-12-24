@@ -1,19 +1,28 @@
-import type { H3Event } from 'h3'
-import type { Compilable } from 'kysely'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { writeAccessLog } from '../../server/utils/access-log'
+import type { H3Event } from 'nitro/h3'
+
+import { collectAccessLog, writeAccessLog } from '../../server/utils/access-log'
+import { readAccessLog } from '../../server/utils/analytics-fields'
+import { createAnalyticsQuery } from '../../server/utils/analytics-sql'
 import { useWAE } from '../../server/utils/cloudflare'
 
-vi.mock('#shared/utils/flag', () => ({ getFlag: vi.fn() }))
+function makeEnvEvent(env: Record<string, unknown> = {}): H3Event {
+  return {
+    context: {
+      cloudflare: { env },
+      link: { id: 'link-id' },
+    },
+  } as unknown as H3Event
+}
 
-const event = {
-  context: {
-    cloudflare: { env: {} },
-    link: { id: 'link-id' },
-  },
-} as unknown as H3Event
+const query = createAnalyticsQuery('sink').selectAll().where('blob1', '=', 'private-slug')
+const request = {
+  query: 'select * from events.analyticsEngine."sink" where blob1 = $1',
+  params: ['private-slug'],
+}
 
-const query = {} as Compilable
+function bindingEvent(execute: () => Promise<unknown>, extraEnv: Record<string, unknown> = {}) {
+  return makeEnvEvent({ ...extraEnv, ANALYTICS_SQL: { query: execute } })
+}
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -21,95 +30,148 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('incoming UTM logging', () => {
+  function collect(queryString: string) {
+    const url = `https://go.example.com/event${queryString}`
+    return collectAccessLog({
+      req: new Request(url, {
+        headers: {
+          host: 'go.example.com',
+          'cf-connecting-ip': '127.0.0.1',
+        },
+      }),
+      url: new URL(url),
+      context: {
+        cloudflare: { env: {}, request: { cf: {} } },
+        link: { id: 'event-id', slug: 'event', url: 'https://example.com/?utm_source=destination' },
+      },
+    } as unknown as H3Event)!
+  }
+
+  it('reads historical visits as untagged without shifting the domain', () => {
+    const row = { index1: 'event-id', timestamp: '2023-11-14 22:13:20', blob17: 'go.example.com' }
+    expect(readAccessLog(row)).toMatchObject({
+      domain: 'go.example.com',
+      utm_source: '',
+      utm_campaign: '',
+    })
+  })
+
+  it('records empty UTM labels without a query string', () => {
+    expect(collect('').logs).toMatchObject({ utm_source: '', utm_campaign: '' })
+  })
+
+  it.each([
+    ['?utm_source=wechat&utm_source=xhs&utm_campaign=Open+Day', 'wechat', 'Open Day'],
+    ['?utm_campaign=+spring%0A+&utm_source=+posters%2Cprint+', 'posters,print', 'spring'],
+    ['?utm_medium=qr', '', ''],
+    [
+      `?utm_source=${'x'.repeat(129)}&utm_campaign=${'春'.repeat(129)}`,
+      'x'.repeat(128),
+      '春'.repeat(128),
+    ],
+  ])('records only the incoming UTM labels for %s', (queryString, source, campaign) => {
+    const { logs, click } = collect(queryString)
+    expect(logs).toMatchObject({ utm_source: source, utm_campaign: campaign })
+    expect(click).not.toHaveProperty('utm_source')
+    expect(click).not.toHaveProperty('utm_campaign')
+  })
+})
+
 describe('writeAccessLog', () => {
+  it('keeps field positions stable when optional fields are missing', () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    const writeDataPoint = vi.fn()
+    const context = {
+      cloudflare: { env: { ANALYTICS: { writeDataPoint } } },
+      link: { id: 'link-id' },
+    }
+    writeAccessLog({ context } as unknown as H3Event, {
+      slug: 'example',
+      ip: '192.0.2.1',
+      city: 'London',
+      domain: 'go.example.com',
+      longitude: -0.12,
+    })
+
+    expect(writeDataPoint).toHaveBeenCalledWith({
+      indexes: ['link-id'],
+      blobs: [
+        'example',
+        '',
+        '',
+        '192.0.2.1',
+        '',
+        '',
+        '',
+        'London',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        'go.example.com',
+        '',
+        '',
+      ],
+      doubles: [0, -0.12],
+    })
+  })
+
   it('silently skips production writes without an Analytics Engine binding', () => {
     vi.stubEnv('NODE_ENV', 'production')
-
-    expect(() => writeAccessLog(event, {})).not.toThrow()
+    expect(() => writeAccessLog(makeEnvEvent(), {})).not.toThrow()
   })
 })
 
 describe('useWAE', () => {
-  it.each([
-    { cfAccountId: '', cfApiToken: 'token' },
-    { cfAccountId: 'account', cfApiToken: '' },
-  ])('returns empty data without requesting when credentials are incomplete', async (config) => {
-    const fetchMock = vi.fn()
-    vi.stubGlobal('useRuntimeConfig', () => config)
-    vi.stubGlobal('$fetch', fetchMock)
-
-    await expect(useWAE(event, query)).resolves.toEqual({ data: [] })
-    expect(fetchMock).not.toHaveBeenCalled()
+  it('returns empty data when no ANALYTICS_SQL binding exists', async () => {
+    await expect(useWAE(makeEnvEvent(), query)).resolves.toEqual({ data: [] })
   })
 
-  it('logs sanitized upstream error details and rethrows when SQL requests fail', async () => {
-    const error = Object.assign(new Error('bad request'), {
-      response: {
-        status: 400,
-        statusText: 'Bad Request',
-        _data: 'Table does not exist',
-      },
-    })
-    const fetchMock = vi.fn().mockRejectedValue(error)
-    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    vi.stubGlobal('useRuntimeConfig', () => ({
-      cfAccountId: 'account',
-      cfApiToken: 'secret-token',
-    }))
-    vi.stubGlobal('compileAnalyticsQuery', () => 'select * from sink where blob1 in (\'private-slug\')')
-    vi.stubGlobal('$fetch', fetchMock)
+  it('queries the ANALYTICS_SQL binding directly', async () => {
+    const result = { data: [{ visits: 5 }] }
+    const execute = vi.fn().mockResolvedValue(result)
 
-    await expect(useWAE(event, query)).rejects.toBe(error)
-    expect(fetchMock).toHaveBeenCalledWith(
-      'https://api.cloudflare.com/client/v4/accounts/account/analytics_engine/sql',
-      {
-        method: 'POST',
-        headers: { Authorization: 'Bearer secret-token' },
-        body: 'select * from sink where blob1 in (\'private-slug\')',
-        retry: 1,
-        retryDelay: 100,
-      },
-    )
-    expect(consoleErrorSpy).toHaveBeenCalledWith('[analytics] SQL request failed', {
-      status: 400,
-      statusText: 'Bad Request',
-      data: 'Table does not exist',
-    })
-    expect(JSON.stringify(consoleErrorSpy.mock.calls)).not.toContain('secret-token')
-    expect(JSON.stringify(consoleErrorSpy.mock.calls)).not.toContain('private-slug')
+    await expect(useWAE(bindingEvent(execute), query)).resolves.toEqual(result)
+    expect(execute).toHaveBeenCalledWith(request)
   })
 
-  it('logs the error message for non-HTTP failures and truncates long response bodies', async () => {
-    const networkError = new Error('network timeout')
-    const longError = Object.assign(new Error('gateway error'), {
-      status: 502,
-      statusText: 'Bad Gateway',
-      data: 'x'.repeat(600),
-    })
-    const fetchMock = vi.fn()
-      .mockRejectedValueOnce(networkError)
-      .mockRejectedValueOnce(longError)
-    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    vi.stubGlobal('useRuntimeConfig', () => ({
-      cfAccountId: 'account',
-      cfApiToken: 'secret-token',
-    }))
-    vi.stubGlobal('compileAnalyticsQuery', () => 'select 1 from sink')
-    vi.stubGlobal('$fetch', fetchMock)
+  it('retries transient binding errors once', async () => {
+    const execute = vi
+      .fn()
+      .mockRejectedValueOnce({ retryable: true })
+      .mockResolvedValue({ data: [] })
 
-    await expect(useWAE(event, query)).rejects.toBe(networkError)
-    expect(consoleErrorSpy).toHaveBeenLastCalledWith('[analytics] SQL request failed', {
-      status: undefined,
-      statusText: undefined,
-      data: undefined,
-      message: 'network timeout',
-    })
-
-    await expect(useWAE(event, query)).rejects.toBe(longError)
-    expect(consoleErrorSpy).toHaveBeenLastCalledWith('[analytics] SQL request failed', {
-      status: 502,
-      statusText: 'Bad Gateway',
-      data: `${'x'.repeat(500)}…`,
-    })
+    await expect(useWAE(bindingEvent(execute), query)).resolves.toEqual({ data: [] })
+    expect(execute).toHaveBeenCalledTimes(2)
   })
+
+  it.each([false, true])(
+    'sanitizes binding errors in logs and responses (retryable %s)',
+    async (retryable) => {
+      const execute = vi
+        .fn()
+        .mockRejectedValue(
+          Object.assign(new Error('private-slug'), { retryable, status: 500, code: 'QUERY_ERROR' }),
+        )
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+      await expect(useWAE(bindingEvent(execute), query)).rejects.toMatchObject({
+        status: 502,
+        statusText:
+          'Analytics query failed. Verify the ANALYTICS_SQL binding and dataset configuration.',
+      })
+      expect(execute).toHaveBeenCalledTimes(retryable ? 2 : 1)
+      expect(log).toHaveBeenCalledWith('[analytics] ANALYTICS_SQL query failed', {
+        status: 500,
+        code: 'QUERY_ERROR',
+        retryable,
+      })
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private-slug')
+    },
+  )
 })

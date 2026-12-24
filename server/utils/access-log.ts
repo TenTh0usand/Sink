@@ -1,5 +1,12 @@
-import type { H3Event } from 'h3'
 import { parseAcceptLanguage } from 'intl-parse-accept-language'
+import type { H3Event } from 'nitro/h3'
+import {
+  getHeader,
+  getRequestHost,
+  getRequestIP,
+  getRequestProtocol,
+  getRequestURL,
+} from 'nitro/h3'
 import { UAParser } from 'ua-parser-js'
 import {
   CLIs,
@@ -12,50 +19,15 @@ import {
   Vehicles,
 } from 'ua-parser-js/extensions'
 import { parseURL } from 'ufo'
+
+import { UTM_MAX_LENGTH } from '#shared/schemas/analytics'
 import { normalizeDomain } from '#shared/utils/domain'
 import { getFlag } from '#shared/utils/flag'
 
-function toBlobNumber(blob: string) {
-  return +blob.replace(/\D/g, '')
-}
-
-export const blobsMap = {
-  blob1: 'slug',
-  blob2: 'url',
-  blob3: 'ua',
-  blob4: 'ip',
-  blob5: 'referer',
-  blob6: 'country',
-  blob7: 'region',
-  blob8: 'city',
-  blob9: 'timezone',
-  blob10: 'language',
-  blob11: 'os',
-  blob12: 'browser',
-  blob13: 'browserType',
-  blob14: 'device',
-  blob15: 'deviceType',
-  blob16: 'COLO',
-  blob17: 'domain',
-} as const
-
-export const doublesMap = {
-  double1: 'latitude',
-  double2: 'longitude',
-} as const
-
-export type BlobsMap = typeof blobsMap
-export type BlobsKey = keyof BlobsMap
-
-export type DoublesMap = typeof doublesMap
-export type DoublesKey = keyof DoublesMap
-
-export type LogsKey = BlobsMap[BlobsKey] | DoublesMap[DoublesKey]
-export type LogsMap = {
-  [key in BlobsMap[BlobsKey]]: string | undefined
-} & {
-  [key in DoublesMap[DoublesKey]]?: number | undefined
-}
+import { getRuntimeConfig } from '../config/runtime'
+import type { AccessLogFields } from './analytics-fields'
+import { blobFields, doubleFields } from './analytics-fields'
+import { getCloudflareContext } from './bindings'
 
 export interface WebhookClickContext {
   country: string
@@ -68,58 +40,34 @@ export interface WebhookClickContext {
 }
 
 export interface AccessLogResult {
-  logs: LogsMap
+  logs: AccessLogFields
   click: WebhookClickContext
-}
-
-export const logsMap = Object.fromEntries([
-  ...Object.entries(blobsMap).map(([k, v]) => [v, k]),
-  ...Object.entries(doublesMap).map(([k, v]) => [v, k]),
-]) as LogsMap
-
-export function logs2blobs(logs: LogsMap) {
-  return (Object.keys(blobsMap) as BlobsKey[])
-    .sort((a, b) => toBlobNumber(a) - toBlobNumber(b))
-    .map(key => String(logs[blobsMap[key] as LogsKey] || ''))
-}
-
-export function blobs2logs(blobs: string[]) {
-  const logsList = Object.keys(blobsMap)
-
-  return blobs.reduce((logs, blob, i) => {
-    const key = blobsMap[logsList[i] as BlobsKey]
-    logs[key] = blob
-    return logs
-  }, {} as Partial<LogsMap>)
-}
-
-export function logs2doubles(logs: LogsMap) {
-  return (Object.keys(doublesMap) as DoublesKey[])
-    .sort((a, b) => toBlobNumber(a) - toBlobNumber(b))
-    .map(key => Number(logs[doublesMap[key] as LogsKey] || 0))
-}
-
-export function doubles2logs(doubles: number[]) {
-  const logsList = Object.keys(doublesMap)
-
-  return doubles.reduce((logs, double, i) => {
-    const key = doublesMap[logsList[i] as DoublesKey]
-    logs[key] = double
-    return logs
-  }, {} as Partial<LogsMap>)
 }
 
 function getCountryName(country?: string): string {
   try {
     return new Intl.DisplayNames(['en'], { type: 'region' }).of(country || 'WD') || 'Worldwide'
-  }
-  catch {
+  } catch {
     return 'Worldwide'
   }
 }
 
+function normalizeUtm(value: string | null): string {
+  return (
+    value
+      ?.replace(/\p{Cc}/gu, '')
+      .trim()
+      .slice(0, UTM_MAX_LENGTH)
+      .toWellFormed()
+      .trimEnd() ?? ''
+  )
+}
+
 export function collectAccessLog(event: H3Event): AccessLogResult | undefined {
-  const ip = getHeader(event, 'cf-connecting-ip') || getHeader(event, 'x-real-ip') || getRequestIP(event, { xForwardedFor: true })
+  const ip =
+    getHeader(event, 'cf-connecting-ip') ||
+    getHeader(event, 'x-real-ip') ||
+    getRequestIP(event, { xForwardedFor: true })
 
   const { host: referer } = parseURL(getHeader(event, 'referer'))
 
@@ -127,41 +75,52 @@ export function collectAccessLog(event: H3Event): AccessLogResult | undefined {
   const language = (parseAcceptLanguage(acceptLanguage) || [])[0]
 
   const userAgent = getHeader(event, 'user-agent') || ''
-  const uaInfo = (new UAParser(userAgent, {
+  const getExtList = (ext: unknown, key: 'browser' | 'device') =>
+    ((ext as Record<string, unknown[]> | undefined)?.[key] ?? []) as never[]
+  const uaInfo = new UAParser(userAgent, {
+    browser: [
+      ...getExtList(Crawlers, 'browser'),
+      ...getExtList(CLIs, 'browser'),
+      ...getExtList(Emails, 'browser'),
+      ...getExtList(Fetchers, 'browser'),
+      ...getExtList(InApps, 'browser'),
+      ...getExtList(MediaPlayers, 'browser'),
+      ...getExtList(Vehicles, 'browser'),
+    ],
+    device: [...getExtList(ExtraDevices, 'device')],
+  }).getResult()
 
-    // @ts-expect-error
-    browser: [Crawlers.browser || [], CLIs.browser || [], Emails.browser || [], Fetchers.browser || [], InApps.browser || [], MediaPlayers.browser || [], Vehicles.browser || []].flat(),
+  const cloudflare = getCloudflareContext(event)
+  const cf = cloudflare?.cf
+  const link = event.context.link || ({} as { id?: string; url?: string; slug?: string })
 
-    // @ts-expect-error
-    device: [ExtraDevices.device || []].flat(),
-  })).getResult()
+  const isBot =
+    (cf as { botManagement?: { verifiedBot?: boolean } } | undefined)?.botManagement?.verifiedBot ||
+    ['crawler', 'fetcher'].includes(uaInfo?.browser?.type || '') ||
+    ['spider', 'bot'].includes(uaInfo?.browser?.name?.toLowerCase() || '')
 
-  const { cloudflare } = event.context
-  const { request: { cf } } = cloudflare
-  const link = event.context.link || {}
-
-  const isBot = cf?.botManagement?.verifiedBot
-    || ['crawler', 'fetcher'].includes(uaInfo?.browser?.type || '')
-    || ['spider', 'bot'].includes(uaInfo?.browser?.name?.toLowerCase() || '')
-
-  const { disableBotAccessLog } = useRuntimeConfig(event)
+  const { disableBotAccessLog } = getRuntimeConfig(event)
   if (isBot && disableBotAccessLog) {
     console.log('bot access log disabled:', userAgent)
     return
   }
 
-  const countryName = getCountryName(cf?.country)
+  const country = typeof cf?.country === 'string' ? cf.country : undefined
+  const countryName = getCountryName(country)
   const rawHost = getRequestHost(event)
-  const domain = normalizeDomain(`${getRequestProtocol(event)}://${rawHost}`) ?? rawHost.toLowerCase()
+  const domain =
+    normalizeDomain(`${getRequestProtocol(event)}://${rawHost}`) ?? rawHost.toLowerCase()
+  const requestUrl = getRequestURL(event)
+  const params = requestUrl.search ? requestUrl.searchParams : undefined
   const logs = {
     url: link.url,
     slug: link.slug,
     ua: userAgent,
     ip,
     referer,
-    country: cf?.country,
-    region: `${getFlag(cf?.country)} ${[cf?.region, countryName].filter(Boolean).join(',')}`,
-    city: `${getFlag(cf?.country)} ${[cf?.city, countryName].filter(Boolean).join(',')}`,
+    country,
+    region: `${getFlag(country)} ${[cf?.region, countryName].filter(Boolean).join(',')}`,
+    city: `${getFlag(country)} ${[cf?.city, countryName].filter(Boolean).join(',')}`,
     timezone: cf?.timezone,
     language,
     os: uaInfo?.os?.name,
@@ -171,6 +130,8 @@ export function collectAccessLog(event: H3Event): AccessLogResult | undefined {
     deviceType: uaInfo?.device?.type,
     COLO: cf?.colo,
     domain,
+    utm_source: params ? normalizeUtm(params.get('utm_source')) : '',
+    utm_campaign: params ? normalizeUtm(params.get('utm_campaign')) : '',
 
     // For RealTime Globe
     latitude: Number(cf?.latitude || getHeader(event, 'cf-iplatitude') || 0),
@@ -180,9 +141,9 @@ export function collectAccessLog(event: H3Event): AccessLogResult | undefined {
   return {
     logs,
     click: {
-      country: cf?.country || '',
-      region: cf?.region || '',
-      city: cf?.city || '',
+      country: country || '',
+      region: typeof cf?.region === 'string' ? cf.region : '',
+      city: typeof cf?.city === 'string' ? cf.city : '',
       device: uaInfo?.device?.type || uaInfo?.device?.model || '',
       browser: uaInfo?.browser?.name || '',
       os: uaInfo?.os?.name || '',
@@ -191,19 +152,18 @@ export function collectAccessLog(event: H3Event): AccessLogResult | undefined {
   }
 }
 
-export function writeAccessLog(event: H3Event, accessLogs: LogsMap): void {
-  const { cloudflare } = event.context
-  const link = event.context.link || {}
+export function writeAccessLog(event: H3Event, accessLogs: AccessLogFields): void {
+  const cloudflare = getCloudflareContext(event)
+  const link = event.context.link || ({} as { id?: string })
 
   if (process.env.NODE_ENV === 'production') {
-    const analytics = cloudflare.env.ANALYTICS
-    if (!analytics)
-      return
+    const analytics = cloudflare?.env.ANALYTICS
+    if (!analytics) return
 
     analytics.writeDataPoint({
-      indexes: [link.id], // only one index
-      blobs: logs2blobs(accessLogs),
-      doubles: logs2doubles(accessLogs),
+      indexes: [link.id || ''], // only one index
+      blobs: blobFields.map((field) => accessLogs[field] || ''),
+      doubles: doubleFields.map((field) => accessLogs[field] || 0),
     })
     return
   }
